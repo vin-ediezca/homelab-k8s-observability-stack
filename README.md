@@ -190,6 +190,18 @@ kubectl get pods -n tailscale
 
 ## Step 4 — Install kube-prometheus-stack
 
+Alertmanager sends alerts to Slack. Create the webhook Secret **first**, or the Alertmanager pod
+won't start. You need a Slack app with the `incoming-webhook` scope and a webhook for your alerts
+channel. The URL stays out of git and out of your shell history:
+
+```bash
+read -rsp 'Slack webhook URL: ' U; echo
+kubectl -n monitoring create secret generic alertmanager-slack --from-literal=webhook-url="$U"; unset U
+```
+
+To use a different channel or tool, change `alertmanager.config.receivers` in
+`values/prometheus-stack.yaml`.
+
 ```bash
 helm upgrade --install kube-prometheus-stack \
   prometheus-community/kube-prometheus-stack \
@@ -262,11 +274,12 @@ are not managed by Helm, so they survive chart upgrades.
 kubectl apply -f tailscale-ingress.yaml
 ```
 
-Watch the operator provision proxy pods for all three:
+Watch the operator provision a proxy pod for each Ingress:
 
 ```bash
 kubectl get pods -n tailscale -w
-# Expect: ts-prometheus-tailscale-*, ts-loki-tailscale-*, ts-tempo-tailscale-*
+# Expect: ts-grafana-ingress-*, ts-loki-ingress-*, ts-prometheus-ingress-*, ts-tempo-ingress-*
+# (plus proxies for other projects, if they share this Tailscale operator)
 ```
 
 ---
@@ -301,7 +314,7 @@ of the pod coming back up.
 ## Step 10 — Verify All Four Tailscale Nodes Are Up
 
 ```bash
-# 4 proxy pods + 1 operator = 5 pods total
+# 1 operator + 4 proxy pods from this stack (more if other projects share the operator)
 kubectl get pods -n tailscale
 
 # All four Ingress resources should have a Tailscale hostname in ADDRESS
@@ -371,7 +384,7 @@ echo "deb [signed-by=/etc/apt/keyrings/grafana.gpg] \
   https://apt.grafana.com stable main" \
   | sudo tee /etc/apt/sources.list.d/grafana.list
 
-sudo apt-get update && sudo apt-get install -y alloy=1.17.0
+sudo apt-get update && sudo apt-get install -y alloy=1.17.0-1
 sudo cp configs/alloy-linux-mac.alloy /etc/alloy/config.alloy
 
 sudo systemctl edit alloy
@@ -434,6 +447,11 @@ brew services start grafana/grafana/alloy
 
 ### Windows (PowerShell — run as Administrator)
 
+> **NGINX access logs aren't in this config yet.** Windows hosts that run NGINX can also ship
+> `C:\nginx\logs\access.log` to Loki with `job="nginx"`, and the *Windows Services* dashboard's
+> NGINX 4xx/5xx panels depend on that. The `loki.source.file` block that does this runs on those
+> hosts but hasn't been copied into `configs/alloy-windows.alloy`.
+
 ```powershell
 winget install GrafanaLabs.Alloy --version 1.17.0
 
@@ -473,7 +491,7 @@ Restart-Service "Alloy"
 # All monitoring pods healthy — all should show Running
 kubectl get pods -n monitoring
 
-# Tailscale operator + 4 proxy pods = 5 pods total
+# 1 operator + 4 proxy pods from this stack (more if other projects share the operator)
 kubectl get pods -n tailscale
 
 # All four Ingresses should have a <tailnet>.ts.net address

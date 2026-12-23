@@ -15,6 +15,17 @@ grafana:
   service:
     type: ClusterIP
 
+  # Keep Grafana's database (UI-created dashboards, folders, users,
+  # preferences) on a PVC. Without this, /var/lib/grafana is an emptyDir
+  # and everything made in the UI is lost whenever the pod is replaced.
+  persistence:
+    enabled: true
+    type: pvc
+    storageClassName: local-path
+    accessModes:
+      - ReadWriteOnce
+    size: 2Gi
+
   additionalDataSources:
     - name: Loki
       type: loki
@@ -63,7 +74,10 @@ prometheus:
     ruleSelectorNilUsesHelmValues: false
 
     retention: 30d
-    retentionSize: "45GB"
+    # Safety cap, not a target. 30d of data is ~12 GiB, and mon's root disk
+    # (98 GiB, shared by every PV) had ~23 GiB free on 2026-12-06. Prometheus
+    # counts GB as GiB; WAL and head chunks count toward the cap.
+    retentionSize: "20GB"
 
     storageSpec:
       volumeClaimTemplate:
@@ -80,7 +94,69 @@ alertmanager:
   service:
     type: ClusterIP
 
+  # Alerts go to Slack. The webhook URL is NOT in this repo. It lives in the
+  # Secret monitoring/alertmanager-slack (key: webhook-url), created by hand
+  # BEFORE install/upgrade (Alertmanager won't start without it):
+  #
+  #   read -rsp 'Slack webhook URL: ' U; echo
+  #   kubectl -n monitoring create secret generic alertmanager-slack --from-literal=webhook-url="$U"; unset U
+  #
+  # KAE Network Manager's alerts (namespace kae) go to #kae-alerts instead,
+  # through its own webhook in the Secret monitoring/alertmanager-slack-kae
+  # (key: webhook-url), also created by hand before the upgrade. See
+  # kae-network-manager's docs/deploy.md, step 7.
+  #
+  # Only route and receivers are set here. Helm merges them into the chart's
+  # defaults, so the chart's inhibit_rules and templates stay as they are.
+  config:
+    route:
+      receiver: slack
+      group_by: ['alertname', 'namespace']
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 12h
+      routes:
+        # Always firing by design (dead man's switch / inhibitor helper).
+        - receiver: 'null'
+          matchers: ['alertname =~ "Watchdog|InfoInhibitor"']
+        # Always firing on this cluster: with one schedulable node, the
+        # cluster can never tolerate losing a node, so these say nothing new.
+        - receiver: 'null'
+          matchers: ['alertname =~ "KubeCPUOvercommit|KubeMemoryOvercommit"']
+        - receiver: 'null'
+          matchers: ['severity = "info"']
+        # KAE Network Manager: KaeDashboardDown and anything else from its
+        # namespace, to #kae-alerts.
+        - receiver: slack-kae
+          matchers: ['namespace = "kae"']
+    receivers:
+      - name: 'null'
+      - name: slack
+        slack_configs:
+          - api_url_file: /etc/alertmanager/secrets/alertmanager-slack/webhook-url
+            send_resolved: true
+            title: '[{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}] {{ .CommonLabels.alertname }}{{ with .CommonLabels.namespace }} ({{ . }}){{ end }}'
+            text: |-
+              {{ range .Alerts -}}
+              *{{ .Labels.severity }}*{{ with .Labels.instance }} `{{ . }}`{{ end }}: {{ .Annotations.summary }}
+              {{ with .Annotations.description }}{{ . }}{{ end }}{{ with .Annotations.runbook_url }} <{{ . }}|runbook>{{ end }}
+              {{ end }}
+      - name: slack-kae
+        slack_configs:
+          - api_url_file: /etc/alertmanager/secrets/alertmanager-slack-kae/webhook-url
+            send_resolved: true
+            title: '[{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}] {{ .CommonLabels.alertname }}{{ with .CommonLabels.namespace }} ({{ . }}){{ end }}'
+            text: |-
+              {{ range .Alerts -}}
+              *{{ .Labels.severity }}*{{ with .Labels.instance }} `{{ . }}`{{ end }}: {{ .Annotations.summary }}
+              {{ with .Annotations.description }}{{ . }}{{ end }}{{ with .Annotations.runbook_url }} <{{ . }}|runbook>{{ end }}
+              {{ end }}
+
   alertmanagerSpec:
+    # Mounted at /etc/alertmanager/secrets/<name>/<key>
+    secrets:
+      - alertmanager-slack
+      - alertmanager-slack-kae
     storage:
       volumeClaimTemplate:
         spec:
