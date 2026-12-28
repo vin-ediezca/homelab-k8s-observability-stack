@@ -14,9 +14,9 @@ across your Tailscale network.
   │  External Machines (Windows / Linux / macOS)                      │
   │  ┌────────────────────────────────────────────────────────────┐   │
   │  │  Grafana Alloy (agent)                                     │   │
-  │  │  metrics → prometheus-homelab:9090/api/v1/write            │   │
-  │  │  logs    → loki-homelab/loki/api/v1/push                   │   │
-  │  │  traces  → tempo-homelab:4317 (OTLP gRPC)                  │   │
+  │  │  metrics → https://prometheus-homelab/api/v1/write         │   │
+  │  │  logs    → https://loki-homelab/loki/api/v1/push           │   │
+  │  │  traces  → https://tempo-homelab (OTLP over HTTP)          │   │
   │  └────────────────────────────────────────────────────────────┘   │
   │                       │         │              │                  │
   │         ┌─────────────┘         │              └───────┐          │
@@ -467,6 +467,54 @@ Copy-Item configs\alloy-windows.alloy `
 
 Restart-Service "Alloy"
 ```
+
+---
+
+### Traces are accepted only from the same machine
+
+Alloy also listens for traces from apps, on ports `4317` and `4318`. Those ports have no login, so
+the configs in this repo bind them to `127.0.0.1`. Configs installed before 28 December 2026 used
+`0.0.0.0`, which means every network address. This fixes an older install without touching its other
+settings.
+
+Linux:
+
+```bash
+sudo sed -i.bak -E 's/"0\.0\.0\.0:(431[78])"/"127.0.0.1:\1"/' /etc/alloy/config.alloy
+sudo systemctl restart alloy
+sudo ss -Hltn '( sport = :4317 or sport = :4318 )'
+```
+
+macOS:
+
+```bash
+CFG="$(brew --prefix)/etc/alloy/config.alloy"
+sed -i.bak -E 's/"0\.0\.0\.0:(431[78])"/"127.0.0.1:\1"/' "$CFG"
+brew services restart grafana/grafana/alloy
+netstat -an | grep LISTEN | grep -E '[.:]431[78] '
+```
+
+Windows (PowerShell as Administrator):
+
+```powershell
+$F = "C:\Program Files\GrafanaLabs\Alloy\config.alloy"
+Copy-Item $F "$F.bak"
+[IO.File]::WriteAllText($F, ([IO.File]::ReadAllText($F) -replace '"0\.0\.0\.0:(431[78])"', '"127.0.0.1:$1"'))
+Restart-Service Alloy
+Get-NetTCPConnection -State Listen -LocalPort 4317,4318 | Select-Object LocalAddress, LocalPort
+```
+
+The last command must show only `127.0.0.1`. If Alloy doesn't start, copy the `.bak` file back and
+restart it.
+
+### Troubleshooting an external machine
+
+| Symptom | Check |
+|---|---|
+| A machine sends nothing | In Grafana → Explore → Loki, run `{hostname="<name>"}`. If it's empty, check that Alloy is running: `systemctl status alloy`, `brew services list` or `Get-Service Alloy` |
+| Not sure whether a restart worked | On Windows and Linux, Alloy's own log is in Loki too: `{hostname="<name>"} \|= "Starting GRPC server"`. It shows the time and the address it listens on |
+| The PowerShell window seems stuck during a restart | Clicking inside the window pauses it. Press Enter or Esc, then check with `Get-Service Alloy` |
+| The machine has a different name than expected | The `hostname` label is the computer's own name, not its Tailscale name |
 
 ---
 
